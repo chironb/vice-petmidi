@@ -45,3 +45,8 @@ If the run fails, open the failed step and copy the last lines of its log.
 Built by Chiron Bramberger (Chiron-Studios) together with Claude (Anthropic). Claude wrote the VICE patches in this repository and tested them in a Linux build of the emulator. Chiron specified the hardware (the CSEXI expansion and the MIDI card), tested every build on Windows, and owns the project.
 
 VICE itself is by the [VICE Team](https://vice-emu.sourceforge.io/) and is released under the GNU General Public License. This repository only holds the patches and the build recipe.
+## License
+
+This project follows VICE's license: the GNU General Public License, version 2 or (at your option) any later version. See the [LICENSE](LICENSE) file. The new source files carry the same notice as VICE's own files.
+
+The latest Windows build is on the [Releases page](https://github.com/chironb/vice-petmidi/releases).
