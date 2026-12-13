@@ -1,5 +1,22 @@
 # VICE with the PET MIDI interface (Chiron-Studios)
 
+## What is VICE?
+
+An **emulator** is a program that makes a modern computer behave like an old one. [VICE](https://vice-emu.sourceforge.io/), the Versatile Commodore Emulator, is the best known free and open source emulator for Commodore computers, including the PET (its PET emulator is called `xpet`). People use it to run old programs without the old hardware, and developers use it to test and debug software. VICE doesn't support MIDI on the PET, and it leaves the PET's second sound voice silent.
+
+## What is PetSynth II?
+
+**PetSynth II MIDI** turns a Commodore PET, one of the first personal computers, into a synthesizer you play from a MIDI keyboard or music software. (MIDI is the standard way electronic instruments talk to each other.) The kit includes a PET Expansion System, a MIDI Expansion Adapter, a clip-on stereo audio adapter, a MIDI Monitor and the PetSynth II software, with no soldering needed. The MIDI comes in through a card in my expansion system, and the sound comes from the PET's VIA 6522 chip, which gives it two voices. You can get it at the Chiron-Studios store: https://www.chiron-studios.com/products/petsynth-ii-midi
+
+## Why this modified VICE exists
+
+In normal VICE, PetSynth II can't get MIDI at all, and only one of its two voices makes sound. I wanted to develop and debug my software on a PC, and to let people who have bought PetSynth II run it on Windows, so I asked Claude (Anthropic's AI) to modify VICE. I gave it my MIDI card and expansion schematics and my PetSynth II source code, and Claude wrote the code that makes VICE behave the way my real hardware and software expect. I specified what was needed, tested every build on Windows, and own the project.
+
+![PetSynth II running in this modified VICE, with the new PET MIDI interface settings (MIDI in/out and the second-voice option)](pet-midi-2ndvoice-screenshot.png)
+
+This is a development and testing tool, not a replacement for a real PET. The sound is much rougher and the delay far longer than on the real hardware. PetSynth II itself isn't included, so you need your own copy.
+## What's in this repository
+
 This repository does not contain VICE itself. It contains:
 
 * `vice-petmidi.patch` - the **baseline**: the changes that add a W65C51 ACIA MIDI interface to the PET emulator (`xpet`). Never edited after it was proven to work.
