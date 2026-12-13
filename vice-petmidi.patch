@@ -112,6 +112,21 @@ index 7f4ea95..349fde3 100644
  	pet-snapshot.c \
  	pet-snapshot.h \
  	pet.c \
+diff --git a/vice/src/pet/pet-stubs.c b/vice/src/pet/pet-stubs.c
+index f0b16d7..6a2a2f7 100644
+--- a/vice/src/pet/pet-stubs.c
++++ b/vice/src/pet/pet-stubs.c
+@@ -167,8 +167,8 @@ void cartridge_trigger_freeze(void)
+ {
+ }
+ 
+-/* dummy functions needed for the UI */
+-#ifdef WINDOWS_COMPILE
++/* dummy functions needed for the UI (the real ones live in the MIDI driver) */
++#if defined(WINDOWS_COMPILE) && !defined(HAVE_MIDI)
+ void mididrv_ui_reset_device_list(int device)
+ {
+ }
 diff --git a/vice/src/pet/pet.c b/vice/src/pet/pet.c
 index a1533ea..c15c0d5 100644
 --- a/vice/src/pet/pet.c
