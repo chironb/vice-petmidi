@@ -38,8 +38,6 @@ In the **Run workflow** panel there is a tick box, **Include the second voice**.
 3. When the run has finished (about 25 minutes), open it and download the artifact (**vice-gtk3-win64-petmidi-voice2**, or **vice-gtk3-win64-petmidi** for the baseline).
 4. Unzip it and run `xpet.exe` (inside the unzipped folder).
 
-If the run fails, open the failed step and copy the last lines of its log.
-
 ## Credits
 
 Built by Chiron Bramberger (Chiron-Studios) together with Claude (Anthropic). Claude wrote the VICE patches in this repository and tested them in a Linux build of the emulator. Chiron specified the hardware (the CSEXI expansion and the MIDI card), tested every build on Windows, and owns the project.
