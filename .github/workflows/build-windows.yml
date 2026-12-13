@@ -1,9 +1,14 @@
 name: Build VICE for Windows (PET MIDI)
 
 # Run this by hand: Actions tab -> "Build VICE for Windows (PET MIDI)" -> "Run workflow".
-# It downloads the VICE source, applies vice-petmidi.patch, builds the GTK3 version of VICE
+# It downloads the VICE source, applies the patches, builds the GTK3 version of VICE
 # (the same way the VICE team builds its own Windows snapshots) and attaches the finished
 # zip to the run page as an artifact.
+#
+# Two layers of patch:
+#   vice-petmidi.patch               the baseline: the PET MIDI card (always applied)
+#   vice-petmidi-second-voice.patch  adds the second voice (VIA Timer 1 / PB7 sound)
+# Untick "Include the second voice" in the Run workflow panel to build the baseline only.
 on:
   workflow_dispatch:
     inputs:
@@ -11,6 +16,10 @@ on:
         description: 'VICE source to build: a commit id or branch of VICE-Team/svn-mirror. The patch was made against the default.'
         required: true
         default: 'c868756ff2d33fd1f14001f067f9da9442f544ee'
+      include_second_voice:
+        description: 'Include the second voice (untick to build the baseline: MIDI card only)'
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -38,12 +47,21 @@ jobs:
           git checkout "${{ github.event.inputs.vice_ref }}"
           git log -1 --format='Building VICE source commit %H (%ad)'
 
-      - name: Apply the PET MIDI patch
+      - name: Apply the PET MIDI patch (baseline)
         shell: bash
         run: |
           cd mirror
           git apply --check ../patchrepo/vice-petmidi.patch
           git apply ../patchrepo/vice-petmidi.patch
+          git status --short
+
+      - name: Apply the second voice patch
+        if: ${{ inputs.include_second_voice }}
+        shell: bash
+        run: |
+          cd mirror
+          git apply --check ../patchrepo/vice-petmidi-second-voice.patch
+          git apply ../patchrepo/vice-petmidi-second-voice.patch
           git status --short
 
       # The package list is the one the VICE team uses for its own GTK3 Windows builds
@@ -104,13 +122,13 @@ jobs:
         shell: msys2 {0}
         run: |
           cd mirror
-          MINGW_INSTALLS=UCRT64 ./vice/build/github-actions/build-msys2.sh GTK3 r00000
+          MINGW_INSTALLS=UCRT64 ./vice/build/github-actions/build-msys2.sh GTK3 ${{ inputs.include_second_voice && 'r00001' || 'r00000' }}
           ls -l vice/*.zip
 
       - name: Upload the finished build
         uses: actions/upload-artifact@v4
         with:
-          name: vice-gtk3-win64-petmidi
+          name: ${{ inputs.include_second_voice && 'vice-gtk3-win64-petmidi-voice2' || 'vice-gtk3-win64-petmidi' }}
           path: |
             mirror/vice/*.zip
             mirror/vice/*.7z

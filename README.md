@@ -2,7 +2,8 @@
 
 This repository does not contain VICE itself. It contains:
 
-* `vice-petmidi.patch` - the changes that add a W65C51 ACIA MIDI interface to the PET emulator (`xpet`)
+* `vice-petmidi.patch` - the **baseline**: the changes that add a W65C51 ACIA MIDI interface to the PET emulator (`xpet`). Never edited after it was proven to work.
+* `vice-petmidi-second-voice.patch` - applied on top of the baseline: plays the VIA Timer 1 / PB7 square wave as a second voice
 * `.github/workflows/build-windows.yml` - a recipe that makes GitHub build a Windows version of VICE with that patch applied
 
 ## What the patch adds
@@ -15,11 +16,26 @@ This repository does not contain VICE itself. It contains:
 * Settings page: Settings -> I/O extensions -> PET MIDI interface.
 * Command line options: `-petmidi`, `+petmidi`, `-petmidiaddress`, `-petmidiirq`, `-petmidicrystal`, `-midiin`, `-midiout`.
 
+## Second voice
+
+PetSynth's second voice is the 6522 VIA's Timer 1 in free-running mode with its square wave on PB7 (`ACR = $D0`, pitch written to `$E844`/`$E845`). Stock VICE leaves it silent. With `vice-petmidi-second-voice.patch`:
+
+* While ACR bits 7 and 6 are both set, the emulator mixes a square wave at `1,000,000 / (2 x (N + 2))` Hz into the PET's sound, where N is the Timer 1 latch. It sits alongside the CB2 (shift register) voice, which is unchanged.
+* Settings page: Settings -> I/O extensions -> PET MIDI interface -> "Play VIA Timer 1 / PB7 square wave as a second voice" (on by default).
+* Command line: `-pett1voice` (on) and `+pett1voice` (off).
+* It is a sound approximation, not a cycle-exact model: the VIA is read once per audio buffer, so pitch changes are heard within a few milliseconds.
+
+Checked in a headless Linux build by recording PetSynth: MIDI notes 48, 60 and 72 gave tones within 0.3% of the note pitch.
+
+## Building the baseline or the second voice
+
+In the **Run workflow** panel there is a tick box, **Include the second voice**. Ticked (the default) builds the second-voice version, whose artifact is named `vice-gtk3-win64-petmidi-voice2`. Unticked builds the baseline (MIDI card only), artifact `vice-gtk3-win64-petmidi`.
+
 ## Getting a Windows build
 
 1. Put the files of this repository in your own GitHub repository (private is fine).
 2. Open the repository's **Actions** tab, pick **Build VICE for Windows (PET MIDI)**, press **Run workflow**.
-3. When the run has finished (it takes a while), open it and download the artifact **vice-gtk3-win64-petmidi**.
+3. When the run has finished (about 25 minutes), open it and download the artifact (**vice-gtk3-win64-petmidi-voice2**, or **vice-gtk3-win64-petmidi** for the baseline).
 4. Unzip it and run `xpet.exe` (inside the unzipped folder).
 
 If the run fails, open the failed step and copy the last lines of its log.

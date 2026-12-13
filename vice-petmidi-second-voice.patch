@@ -1,0 +1,239 @@
+diff --git a/vice/src/arch/gtk3/widgets/settings_midi.c b/vice/src/arch/gtk3/widgets/settings_midi.c
+index edf9dd5..10dfe01 100644
+--- a/vice/src/arch/gtk3/widgets/settings_midi.c
++++ b/vice/src/arch/gtk3/widgets/settings_midi.c
+@@ -425,6 +425,11 @@ static int create_pet_layout(GtkWidget *grid, int row, int columns)
+     gtk_grid_attach(GTK_GRID(grid), widget, 1, row, columns - 1, 1);
+     row++;
+ 
++    widget = vice_gtk3_resource_check_button_new("PetT1Voice",
++            "Play VIA Timer 1 / PB7 square wave as a second voice");
++    gtk_grid_attach(GTK_GRID(grid), widget, 0, row, columns, 1);
++    row++;
++
+     return row;
+ }
+ 
+diff --git a/vice/src/pet/petmidi.c b/vice/src/pet/petmidi.c
+index 13f8f7c..5933026 100644
+--- a/vice/src/pet/petmidi.c
++++ b/vice/src/pet/petmidi.c
+@@ -47,6 +47,7 @@
+ #include "mididrv.h"
+ #include "monitor.h"
+ #include "petmidi.h"
++#include "petsound.h"
+ #include "pets.h"
+ #include "resources.h"
+ #include "types.h"
+@@ -410,6 +411,12 @@ static int set_petmidi_crystal(int val, void *param)
+     return 0;
+ }
+ 
++static int set_pet_t1_voice(int val, void *param)
++{
++    pet_t1_voice_enabled = val ? 1 : 0;
++    return 0;
++}
++
+ static const resource_int_t petmidi_resources_int[] = {
+     { "PetMIDI", 0, RES_EVENT_SAME, NULL,
+       &petmidi_enabled, set_petmidi_enabled, NULL },
+@@ -419,6 +426,8 @@ static const resource_int_t petmidi_resources_int[] = {
+       &petmidi_irq_type, set_petmidi_irq, NULL },
+     { "PetMIDICrystal", 6000000, RES_EVENT_SAME, NULL,
+       &petmidi_crystal, set_petmidi_crystal, NULL },
++    { "PetT1Voice", 1, RES_EVENT_SAME, NULL,
++      &pet_t1_voice_enabled, set_pet_t1_voice, NULL },
+     RESOURCE_INT_LIST_END
+ };
+ 
+@@ -454,6 +463,12 @@ static const cmdline_option_t petmidi_cmdline_options[] =
+     { "-petmidicrystal", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
+       NULL, NULL, "PetMIDICrystal", NULL,
+       "<hertz>", "PET MIDI interface ACIA crystal frequency (default 6000000)" },
++    { "-pett1voice", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
++      NULL, NULL, "PetT1Voice", (resource_value_t)1,
++      NULL, "Play the VIA Timer 1 / PB7 square wave as a second voice (default)" },
++    { "+pett1voice", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
++      NULL, NULL, "PetT1Voice", (resource_value_t)0,
++      NULL, "Do not play the VIA Timer 1 / PB7 square wave" },
+     CMDLINE_LIST_END
+ };
+ 
+diff --git a/vice/src/pet/petsound.c b/vice/src/pet/petsound.c
+index 9e58540..1f529e8 100644
+--- a/vice/src/pet/petsound.c
++++ b/vice/src/pet/petsound.c
+@@ -37,6 +37,7 @@
+ #include "machine.h"
+ #include "maincpu.h"
+ #include "petsound.h"
++#include "petvia.h"
+ #include "sid.h"
+ #include "sidcart.h"
+ #include "resources.h"
+@@ -224,6 +225,80 @@ static struct pet_sound_s snd = {
+     .clocks_per_sample = 20,
+ };
+ 
++/*
++ * Second voice: the 6522 VIA's Timer 1 in free-running mode with PB7 output
++ * (ACR = 11xxxxxx) toggles PB7 every N+2 cycles, which makes a square wave.
++ * The shift-register (CB2) voice above is the first voice; this is the
++ * second one. PetSynth uses it, writing the pitch to $E844/$E845.
++ *
++ * Unlike CB2 this is not time-stamped per edge. The VIA state is read once
++ * per audio buffer and the square wave is generated from it, so a pitch
++ * change is heard within one buffer (a few ms). Each output sample is the
++ * exact average of the square wave over that sample's time slice, which
++ * keeps high notes from aliasing.
++ */
++#define VOICE2_AMPLITUDE        2048.0  /* about the swing of the CB2 voice */
++#define VOICE2_MIN_PERIOD       40      /* cycles; shorter is above 25 kHz */
++#define VOICE2_GAIN_STEP        0.02    /* click-free fade on and off */
++
++int pet_t1_voice_enabled = 1;
++
++static struct {
++    bool active;                /* mode is on for this buffer */
++    double phase;               /* position in the square wave, in periods */
++    double phase_step;          /* periods per output sample */
++    double gain;                /* 0.0 .. 1.0, follows `active` smoothly */
++} voice2;
++
++/* Position of the square wave: +1 for the first half period, -1 for the
++ * second. This is the running integral of that wave, a triangle. */
++static inline double voice2_area(double periods)
++{
++    double fraction = periods - floor(periods);
++
++    return fraction < 0.5 ? fraction : 1.0 - fraction;
++}
++
++/* Look at the VIA once before producing a buffer of samples */
++static void voice2_begin_buffer(void)
++{
++    unsigned int period_cycles = 0;
++
++    voice2.active = false;
++    if (!pet_t1_voice_enabled || !snd.initialized || snd.speed <= 0) {
++        return;
++    }
++    if (petvia_get_t1_voice(&period_cycles) && period_cycles >= VOICE2_MIN_PERIOD) {
++        voice2.active = true;
++        voice2.phase_step = ((double)snd.cycles_per_sec / (double)snd.speed)
++                            / (double)period_cycles;
++    }
++}
++
++static int voice2_next_sample(void)
++{
++    double target = voice2.active ? 1.0 : 0.0;
++    double next_phase;
++    double average;
++
++    voice2.gain += (target - voice2.gain) * VOICE2_GAIN_STEP;
++    if (voice2.gain < 0.001 && !voice2.active) {
++        voice2.gain = 0.0;
++        return 0;
++    }
++    if (!voice2.active) {
++        /* fading out: keep the old pitch */
++        if (voice2.phase_step <= 0.0) {
++            return 0;
++        }
++    }
++    next_phase = voice2.phase + voice2.phase_step;
++    average = (voice2_area(next_phase) - voice2_area(voice2.phase)) / voice2.phase_step;
++    voice2.phase = next_phase - floor(next_phase);
++
++    return (int)(average * voice2.gain * VOICE2_AMPLITUDE);
++}
++
+ static inline big_sample_t lowpass(big_sample_t alpha, big_sample_t prev, big_sample_t next)
+ {
+     prev += ((big_sample_diff_t)alpha * ((big_sample_diff_t)next - (big_sample_diff_t)prev)) / ALPHA_SCALE;
+@@ -403,9 +478,10 @@ static int pet_sound_machine_calculate_samples(sound_t **psid, float *pbuf, int
+     int i;
+ 
+     create_intermediate_samples(maincpu_clk);
++    voice2_begin_buffer();
+ 
+     for (i = 0; i < nr; i++) {
+-        pbuf[i] = pet_makesample();
++        pbuf[i] = pet_makesample() + voice2_next_sample() / 32767.0;
+     }
+     return nr;
+ }
+@@ -416,9 +492,17 @@ static int pet_sound_machine_calculate_samples(sound_t **psid, sample_t *pbuf, i
+     sample_t v = 0;
+ 
+     create_intermediate_samples(maincpu_clk);
++    voice2_begin_buffer();
+ 
+     for (i = 0; i < nr; i++) {
+-        v = pet_makesample();
++        int mixed = pet_makesample() + voice2_next_sample();
++
++        if (mixed > 32767) {
++            mixed = 32767;
++        } else if (mixed < -32768) {
++            mixed = -32768;
++        }
++        v = (sample_t)mixed;
+ 
+         /* pbuf[i * soc] = v; */
+         pbuf[i * soc] = sound_audio_mix(pbuf[i * soc], (sample_t)v);
+diff --git a/vice/src/pet/petsound.h b/vice/src/pet/petsound.h
+index 2a88481..34a4d82 100644
+--- a/vice/src/pet/petsound.h
++++ b/vice/src/pet/petsound.h
+@@ -37,4 +37,8 @@ void petsound_reset(sound_t *psid, CLOCK cpu_clk);
+ 
+ void pet_sound_chip_init(void);
+ 
++/* resource "PetT1Voice": play the VIA Timer 1 / PB7 square wave as a
++   second voice (default on) */
++extern int pet_t1_voice_enabled;
++
+ #endif
+diff --git a/vice/src/pet/petvia.c b/vice/src/pet/petvia.c
+index 18d1f2c..464a2cc 100644
+--- a/vice/src/pet/petvia.c
++++ b/vice/src/pet/petvia.c
+@@ -138,6 +138,20 @@ static void undump_pcr(via_context_t *via_context, uint8_t byte)
+     petsound_store_manual((byte & 0xe0) == 0xe0, *via_context->clk_ptr);   /* Manual control of CB2 sound */
+ }
+ 
++int petvia_get_t1_voice(unsigned int *period_cycles)
++{
++    via_context_t *via_context = machine_context.via;
++
++    if ((via_context->via[VIA_ACR] & VIA_ACR_T1_CONTROL)
++        != (VIA_ACR_T1_PB7_USED | VIA_ACR_T1_FREE_RUN)) {
++        return 0;
++    }
++    /* T1 counts N+2 cycles between PB7 toggles, so one square wave
++       period is two of those. */
++    *period_cycles = 2U * (via_context->tal + 2U);
++    return 1;
++}
++
+ static uint8_t store_pcr(via_context_t *via_context, uint8_t byte, uint16_t addr)
+ {
+ #if 0
+diff --git a/vice/src/pet/petvia.h b/vice/src/pet/petvia.h
+index 6647586..5b4e768 100644
+--- a/vice/src/pet/petvia.h
++++ b/vice/src/pet/petvia.h
+@@ -38,4 +38,9 @@ uint8_t via_read(uint16_t addr);
+ uint8_t via_peek(uint16_t addr);
+ void via_store(uint16_t addr, uint8_t value);
+ 
++/* Second voice: VIA Timer 1 free-running with its square wave on PB7
++   (ACR bits 7 and 6 both set). Returns 1 and the length of one full
++   square-wave period in CPU cycles when that mode is active, else 0. */
++int petvia_get_t1_voice(unsigned int *period_cycles);
++
+ #endif
