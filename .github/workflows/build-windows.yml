@@ -1,0 +1,126 @@
+name: Build VICE for Windows (PET MIDI)
+
+# Run this by hand: Actions tab -> "Build VICE for Windows (PET MIDI)" -> "Run workflow".
+# It downloads the VICE source, applies vice-petmidi.patch, builds the GTK3 version of VICE
+# (the same way the VICE team builds its own Windows snapshots) and attaches the finished
+# zip to the run page as an artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      vice_ref:
+        description: 'VICE source to build: a commit id or branch of VICE-Team/svn-mirror. The patch was made against the default.'
+        required: true
+        default: 'c868756ff2d33fd1f14001f067f9da9442f544ee'
+
+jobs:
+  build:
+    name: Build VICE (GTK3, 64 bit)
+    runs-on: windows-latest
+    env:
+      MSYSTEM_NAME: UCRT64
+      MSYSTEM_ARCH: ucrt-x86_64
+      MSYSTEM_PREFIX: ucrt64
+    steps:
+      - name: Keep line endings as they are in the repository
+        shell: bash
+        run: git config --global core.autocrlf input
+
+      - name: Check out this repository (the patch)
+        uses: actions/checkout@v4
+        with:
+          path: patchrepo
+
+      - name: Download the VICE source
+        shell: bash
+        run: |
+          git clone https://github.com/VICE-Team/svn-mirror mirror
+          cd mirror
+          git checkout "${{ github.event.inputs.vice_ref }}"
+          git log -1 --format='Building VICE source commit %H (%ad)'
+
+      - name: Apply the PET MIDI patch
+        shell: bash
+        run: |
+          cd mirror
+          git apply --check ../patchrepo/vice-petmidi.patch
+          git apply ../patchrepo/vice-petmidi.patch
+          git status --short
+
+      # The package list is the one the VICE team uses for its own GTK3 Windows builds
+      - name: Install the build tools and libraries (MSYS2)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            autotools
+            base-devel
+            git
+            flex
+            bison
+            dos2unix
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-docbook-xml
+            mingw-w64-ucrt-x86_64-docbook-xsl
+            mingw-w64-ucrt-x86_64-flac
+            mingw-w64-ucrt-x86_64-giflib
+            mingw-w64-ucrt-x86_64-glew
+            mingw-w64-ucrt-x86_64-gtk3
+            mingw-w64-ucrt-x86_64-icoutils
+            mingw-w64-ucrt-x86_64-lame
+            mingw-w64-ucrt-x86_64-libpcap
+            mingw-w64-ucrt-x86_64-libusb
+            mingw-w64-ucrt-x86_64-libvorbis
+            mingw-w64-ucrt-x86_64-mpg123
+            mingw-w64-ucrt-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-pkg-config
+            mingw-w64-ucrt-x86_64-portaudio
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-xa65
+            mingw-w64-ucrt-x86_64-iconv
+            p7zip
+            subversion
+            unzip
+            xmlto
+            zip
+
+      - name: Build and install libieee1284 (needed by the standard VICE configure options)
+        shell: msys2 {0}
+        run: |
+          OLDDIR=$(pwd)
+          mkdir ~/work/
+          cd ~/work
+          git clone https://github.com/twaugh/libieee1284
+          cd libieee1284
+          export XML_CATALOG_FILES="/ucrt64/etc/xml/catalog"
+          ./bootstrap
+          ./configure --without-python
+          make CFLAGS="-Wno-incompatible-pointer-types"
+          make install
+          cd "$OLDDIR"
+
+      - name: Build VICE
+        id: build
+        shell: msys2 {0}
+        run: |
+          cd mirror
+          MINGW_INSTALLS=UCRT64 ./vice/build/github-actions/build-msys2.sh GTK3 r00000
+          ls -l vice/*.zip
+
+      - name: Upload the finished build
+        uses: actions/upload-artifact@v4
+        with:
+          name: vice-gtk3-win64-petmidi
+          path: |
+            mirror/vice/*.zip
+            mirror/vice/*.7z
+          if-no-files-found: error
+
+      - name: Upload the build log if something went wrong
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            mirror/vice/config.log
+          if-no-files-found: ignore

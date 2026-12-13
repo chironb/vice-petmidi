@@ -1,0 +1,723 @@
+diff --git a/vice/src/arch/gtk3/uisettings.c b/vice/src/arch/gtk3/uisettings.c
+index 92b52d8..61c6b0b 100644
+--- a/vice/src/arch/gtk3/uisettings.c
++++ b/vice/src/arch/gtk3/uisettings.c
+@@ -840,6 +840,11 @@ static ui_settings_tree_node_t pet_io_extensions[] = {
+     { "SID Card",
+       "sid-card",
+       settings_sidcart_widget_create, NULL },
++#ifdef HAVE_MIDI
++    { "PET MIDI interface",
++      "pet-midi",
++      settings_midi_widget_create, NULL },
++#endif
+ 
+     UI_SETTINGS_SEPARATOR,
+ 
+diff --git a/vice/src/arch/gtk3/widgets/settings_midi.c b/vice/src/arch/gtk3/widgets/settings_midi.c
+index d667ee4..edf9dd5 100644
+--- a/vice/src/arch/gtk3/widgets/settings_midi.c
++++ b/vice/src/arch/gtk3/widgets/settings_midi.c
+@@ -189,8 +189,13 @@ static GtkWidget *create_midi_enable_widget(void)
+ {
+     GtkWidget *check;
+ 
+-    check = vice_gtk3_resource_check_button_new("MIDIEnable",
+-                                                "Enable MIDI emulation");
++    if (machine_class == VICE_MACHINE_PET) {
++        check = vice_gtk3_resource_check_button_new("PetMIDI",
++                                                    "Enable PET MIDI interface (W65C51 ACIA)");
++    } else {
++        check = vice_gtk3_resource_check_button_new("MIDIEnable",
++                                                    "Enable MIDI emulation");
++    }
+     g_signal_connect_unlocked(check,
+                               "toggled",
+                               G_CALLBACK(on_midi_enable_widget_toggled),
+@@ -376,6 +381,53 @@ static int create_arch_layout(GtkWidget *grid, int row, int columns)
+  *
+  * \return  GtkGrid
+  */
++/* PET MIDI interface: which $100 byte I/O slot the ACIA is decoded at */
++static const vice_gtk3_combo_entry_int_t petmidi_addresses[] = {
++    { "$8800 (no /IO line on the CSEXI port)", 0x8800 },
++    { "$8900 (/IO4)",                           0x8900 },
++    { "$8A00 (/IO5)",                           0x8a00 },
++    { "$8B00 (/IO6)",                           0x8b00 },
++    { "$8C00 (/IO7)",                           0x8c00 },
++    { "$8D00 (/IO3)",                           0x8d00 },
++    { "$8E00 (/IO1)",                           0x8e00 },
++    { "$8F00 (/IO2)",                           0x8f00 },
++    { NULL,                                     -1 }
++};
++
++/* PET MIDI interface: where the ACIA interrupt output is routed to */
++static const vice_gtk3_combo_entry_int_t petmidi_irq_types[] = {
++    { "/NMI", 0 },
++    { "/IRQ", 1 },
++    { NULL,   -1 }
++};
++
++/* PET MIDI interface: the extra settings, returns the next free row */
++static int create_pet_layout(GtkWidget *grid, int row, int columns)
++{
++    GtkWidget *label;
++    GtkWidget *widget;
++
++    label  = label_helper("ACIA I/O address");
++    widget = vice_gtk3_resource_combo_int_new("PetMIDIAddress", petmidi_addresses);
++    gtk_grid_attach(GTK_GRID(grid), label,  0, row, 1,           1);
++    gtk_grid_attach(GTK_GRID(grid), widget, 1, row, columns - 1, 1);
++    row++;
++
++    label  = label_helper("ACIA interrupt line");
++    widget = vice_gtk3_resource_combo_int_new("PetMIDIIrq", petmidi_irq_types);
++    gtk_grid_attach(GTK_GRID(grid), label,  0, row, 1,           1);
++    gtk_grid_attach(GTK_GRID(grid), widget, 1, row, columns - 1, 1);
++    row++;
++
++    label  = label_helper("ACIA crystal (Hz)");
++    widget = vice_gtk3_resource_spin_int_new("PetMIDICrystal", 1000000, 20000000, 100000);
++    gtk_grid_attach(GTK_GRID(grid), label,  0, row, 1,           1);
++    gtk_grid_attach(GTK_GRID(grid), widget, 1, row, columns - 1, 1);
++    row++;
++
++    return row;
++}
++
+ GtkWidget *settings_midi_widget_create(GtkWidget *parent)
+ {
+ #define NUM_COLS 2
+@@ -391,7 +443,9 @@ GtkWidget *settings_midi_widget_create(GtkWidget *parent)
+     gtk_grid_attach(GTK_GRID(grid), midi_enable_widget, 0, row, NUM_COLS, 1);
+     row++;
+ 
+-    if (machine_class != VICE_MACHINE_VIC20) {
++    if (machine_class == VICE_MACHINE_PET) {
++        row = create_pet_layout(grid, row, NUM_COLS);
++    } else if (machine_class != VICE_MACHINE_VIC20) {
+         label = label_helper("MIDI mode");
+         midi_mode_widget = create_midi_mode_widget();
+         gtk_grid_attach(GTK_GRID(grid), label,            0, row, 1, 1);
+diff --git a/vice/src/pet/Makefile.am b/vice/src/pet/Makefile.am
+index 7f4ea95..349fde3 100644
+--- a/vice/src/pet/Makefile.am
++++ b/vice/src/pet/Makefile.am
+@@ -41,6 +41,8 @@ libpet_a_SOURCES = \
+ 	pet-resources.c \
+ 	pet-resources.h \
+ 	pet-sidcart.c \
++	petmidi.c \
++	petmidi.h \
+ 	pet-snapshot.c \
+ 	pet-snapshot.h \
+ 	pet.c \
+diff --git a/vice/src/pet/pet.c b/vice/src/pet/pet.c
+index a1533ea..c15c0d5 100644
+--- a/vice/src/pet/pet.c
++++ b/vice/src/pet/pet.c
+@@ -94,6 +94,7 @@
+ #include "sid.h"
+ #include "sid-cmdline-options.h"
+ #include "sid-resources.h"
++#include "petmidi.h"
+ #include "sidcart.h"
+ #include "sound.h"
+ #include "tape.h"
+@@ -336,6 +337,10 @@ int machine_resources_init(void)
+         init_resource_fail("pethre");
+         return -1;
+     }
++    if (petmidi_resources_init() < 0) {
++        init_resource_fail("petmidi");
++        return -1;
++    }
+     if (sidcart_resources_init() < 0) {
+         init_resource_fail("sidcart");
+         return -1;
+@@ -493,6 +498,10 @@ int machine_cmdline_options_init(void)
+         init_cmdline_options_fail("pia1");
+         return -1;
+     }
++    if (petmidi_cmdline_options_init() < 0) {
++        init_cmdline_options_fail("petmidi");
++        return -1;
++    }
+     if (sidcart_cmdline_options_init() < 0) {
+         init_cmdline_options_fail("sidcart");
+         return -1;
+@@ -688,6 +697,7 @@ int machine_specific_init(void)
+     pia1_init();
+     pia2_init();
+     acia1_init();
++    petmidi_init();
+ 
+     /* Initialize the datasette emulation.  */
+     datasette_init();
+@@ -778,6 +788,7 @@ void machine_specific_reset(void)
+     pia2_reset();
+     viacore_reset(machine_context.via);
+     acia1_reset();
++    petmidi_reset();
+     crtc_reset();
+     sid_reset();
+     petmem_reset();
+@@ -814,6 +825,7 @@ void machine_specific_shutdown(void)
+ #endif
+ 
+     sidcart_cmdline_options_shutdown();
++    petmidi_resources_shutdown();
+ 
+     if (!console_mode) {
+         petui_shutdown();
+diff --git a/vice/src/pet/petmidi.c b/vice/src/pet/petmidi.c
+new file mode 100644
+index 0000000..13f8f7c
+--- /dev/null
++++ b/vice/src/pet/petmidi.c
+@@ -0,0 +1,501 @@
++/*
++ * petmidi.c - MIDI interface for the Commodore PET (W65C51 ACIA based).
++ *
++ * Emulates the "PET MIDI" expansion card: a W65C51 ACIA decoded at one of the
++ * 256 byte I/O slots at $8800-$8F00, running at the MIDI rate and connected
++ * to the host MIDI in/out devices.
++ *
++ * The card's real baud rate comes from the crystal on the ACIA (6 MHz on the
++ * Chiron-Studios card) and the baud rate bits in the control register.
++ * 6 MHz / (16 * 12) = 31250 baud is what you get when the control register
++ * selects "9600" (the value a 1.8432 MHz ACIA would use for 9600).
++ *
++ * The interrupt output of the ACIA can be routed to /NMI or /IRQ (a DIP
++ * switch on the real card).
++ *
++ * This file is part of VICE, the Versatile Commodore Emulator.
++ * See README for copyright notice.
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA
++ *  02111-1307  USA.
++ *
++ */
++
++#include "vice.h"
++
++#include <stdio.h>
++
++#include "alarm.h"
++#include "cartio.h"
++#include "cmdline.h"
++#include "interrupt.h"
++#include "log.h"
++#include "machine.h"
++#include "maincpu.h"
++#include "mididrv.h"
++#include "monitor.h"
++#include "petmidi.h"
++#include "pets.h"
++#include "resources.h"
++#include "types.h"
++#include "uiapi.h"
++
++/* ------------------------------------------------------------------------- */
++/* 6551 register bits */
++
++#define STATUS_IRQ   0x80
++#define STATUS_DSR   0x40
++#define STATUS_DCD   0x20
++#define STATUS_TDRE  0x10
++#define STATUS_RDRF  0x08
++#define STATUS_OVRN  0x04
++#define STATUS_FE    0x02
++#define STATUS_PE    0x01
++
++#define CMD_DTR      0x01   /* 1 = receiver and interrupts enabled */
++#define CMD_IRD      0x02   /* 1 = receiver interrupt disabled */
++#define CMD_TIC_MASK 0x0c
++#define CMD_TIC_TXIRQ 0x04  /* TIC = 01: RTS low, transmit interrupt enabled */
++
++#define CTRL_RSC     0x10   /* 1 = receiver clock is the baud rate generator */
++#define CTRL_BAUD    0x0f
++
++#define PETMIDI_IRQ_NMI 0
++#define PETMIDI_IRQ_IRQ 1
++
++/* divisors of crystal/16 for the 16 baud rate codes of the control register.
++   (code 0 = external receiver clock, not connected on the card) */
++static const unsigned int baud_divisor[16] = {
++    0, 2304, 1536, 1048, 856, 768, 384, 192, 96, 64, 48, 32, 24, 16, 12, 6
++};
++
++/* ------------------------------------------------------------------------- */
++
++static int petmidi_enabled = 0;
++static int petmidi_address = 0x8e00;
++static int petmidi_irq_type = PETMIDI_IRQ_NMI;
++static int petmidi_crystal = 6000000;
++
++static int fd_in = -1;
++static int fd_out = -1;
++
++static alarm_t *petmidi_alarm = NULL;
++static unsigned int petmidi_int_num;
++static int petmidi_inited = 0;
++static CLOCK petmidi_alarm_clk = 0;
++
++static uint8_t reg_control = 0;
++static uint8_t reg_command = 0;
++static uint8_t reg_status = STATUS_TDRE;   /* without the IRQ bit */
++static uint8_t rx_data = 0;
++static int irq_flag = 0;
++
++static log_t petmidi_log = LOG_DEFAULT;
++
++static io_source_list_t *petmidi_list_item = NULL;
++
++/* ------------------------------------------------------------------------- */
++
++/* number of CPU cycles per received/transmitted character (start + 8 + stop) */
++static CLOCK petmidi_ticks(void)
++{
++    unsigned int divisor = baud_divisor[reg_control & CTRL_BAUD];
++    double cycles;
++
++    if (divisor == 0 || petmidi_crystal <= 0) {
++        divisor = 12;   /* not a real rate; only used to keep the alarm ticking */
++    }
++    cycles = (double)machine_get_cycles_per_second() * 10.0 * 16.0 * (double)divisor / (double)petmidi_crystal;
++    if (cycles < 1.0) {
++        cycles = 1.0;
++    }
++    return (CLOCK)cycles;
++}
++
++static void petmidi_update_int(void)
++{
++    if (!petmidi_inited) {
++        return;
++    }
++    if (petmidi_irq_type == PETMIDI_IRQ_NMI) {
++        maincpu_set_irq(petmidi_int_num, 0);
++        maincpu_set_nmi(petmidi_int_num, irq_flag);
++    } else {
++        maincpu_set_nmi(petmidi_int_num, 0);
++        maincpu_set_irq(petmidi_int_num, irq_flag);
++    }
++}
++
++static void petmidi_close_devices(void)
++{
++    if (fd_in >= 0) {
++        mididrv_in_close();
++        fd_in = -1;
++    }
++    if (fd_out >= 0) {
++        mididrv_out_close();
++        fd_out = -1;
++    }
++}
++
++static void petmidi_open_devices(void)
++{
++    if (fd_in < 0) {
++        fd_in = mididrv_in_open();
++    }
++    if (fd_out < 0) {
++        fd_out = mididrv_out_open();
++    }
++}
++
++static void petmidi_suspend(void)
++{
++    if (petmidi_alarm != NULL) {
++        alarm_unset(petmidi_alarm);
++    }
++    petmidi_close_devices();
++    irq_flag = 0;
++    petmidi_update_int();
++}
++
++static void petmidi_activate(void)
++{
++    if (petmidi_alarm == NULL) {
++        return;
++    }
++    petmidi_open_devices();
++    petmidi_alarm_clk = maincpu_clk + petmidi_ticks();
++    alarm_set(petmidi_alarm, petmidi_alarm_clk);
++}
++
++/* hardware reset (/RESET) */
++static void petmidi_hw_reset(void)
++{
++    reg_control = 0;
++    reg_command = 0;
++    reg_status = STATUS_TDRE;
++    rx_data = 0;
++    irq_flag = 0;
++    petmidi_update_int();
++}
++
++/* programmed reset (write to the status register) */
++static void petmidi_programmed_reset(void)
++{
++    reg_command &= 0xe0;
++    reg_status &= ~STATUS_OVRN;
++    irq_flag = 0;
++    petmidi_update_int();
++}
++
++/* the receiver and transmitter are paced by this alarm, once per character time */
++static void petmidi_alarm_handler(CLOCK offset, void *data)
++{
++    uint8_t byte;
++    int tx_done = 0;
++
++    /* a character that was written has now been completely sent */
++    if (!(reg_status & STATUS_TDRE)) {
++        reg_status |= STATUS_TDRE;
++        tx_done = 1;
++    }
++
++    /* receiver: needs DTR set, and the baud rate generator as clock with a valid rate */
++    if (fd_in >= 0 && (reg_command & CMD_DTR) && (reg_control & CTRL_RSC) && (reg_control & CTRL_BAUD)) {
++        if (mididrv_in(&byte) == 1) {
++            if (reg_status & STATUS_RDRF) {
++                reg_status |= STATUS_OVRN;
++            } else {
++                rx_data = byte;
++                reg_status |= STATUS_RDRF;
++                if (!(reg_command & CMD_IRD)) {
++                    irq_flag = 1;
++                }
++            }
++        }
++    }
++
++    if (tx_done && (reg_command & CMD_DTR) && ((reg_command & CMD_TIC_MASK) == CMD_TIC_TXIRQ)) {
++        irq_flag = 1;
++    }
++
++    petmidi_update_int();
++
++    petmidi_alarm_clk += petmidi_ticks();
++    if (petmidi_alarm_clk <= maincpu_clk) {
++        petmidi_alarm_clk = maincpu_clk + petmidi_ticks();
++    }
++    alarm_set(petmidi_alarm, petmidi_alarm_clk);
++}
++
++/* ------------------------------------------------------------------------- */
++
++static uint8_t petmidi_peek(uint16_t addr)
++{
++    switch (addr & 3) {
++        case 0:
++            return rx_data;
++        case 1:
++            return (uint8_t)(reg_status | (irq_flag ? STATUS_IRQ : 0));
++        case 2:
++            return reg_command;
++        default:
++            return reg_control;
++    }
++}
++
++static uint8_t petmidi_read(uint16_t addr)
++{
++    uint8_t value = petmidi_peek(addr);
++
++    switch (addr & 3) {
++        case 0:
++            /* reading the data register clears RDRF and the receiver errors */
++            reg_status &= ~(STATUS_RDRF | STATUS_OVRN | STATUS_FE | STATUS_PE);
++            break;
++        case 1:
++            /* reading the status register acknowledges the interrupt */
++            if (irq_flag) {
++                irq_flag = 0;
++                petmidi_update_int();
++            }
++            break;
++        default:
++            break;
++    }
++    return value;
++}
++
++static void petmidi_store(uint16_t addr, uint8_t value)
++{
++    switch (addr & 3) {
++        case 0:
++            /* transmit data. needs DTR set */
++            if (reg_command & CMD_DTR) {
++                if (fd_out >= 0) {
++                    mididrv_out(value);
++                }
++                reg_status &= ~STATUS_TDRE;
++            }
++            break;
++        case 1:
++            petmidi_programmed_reset();
++            break;
++        case 2:
++            reg_command = value;
++            if (!(value & CMD_DTR)) {
++                irq_flag = 0;
++                petmidi_update_int();
++            }
++            break;
++        default:
++            reg_control = value;
++            break;
++    }
++}
++
++static int petmidi_dump(void)
++{
++    mon_out("PET MIDI (W65C51) at $%04X, %s, crystal %d Hz\n",
++            (unsigned int)petmidi_address,
++            petmidi_irq_type == PETMIDI_IRQ_NMI ? "interrupt on NMI" : "interrupt on IRQ",
++            petmidi_crystal);
++    mon_out("control: %02X  command: %02X  status: %02X  rx data: %02X  irq: %d\n",
++            reg_control, reg_command, petmidi_peek(1), rx_data, irq_flag);
++    mon_out("character time: %ld cycles, host MIDI in %s, out %s\n",
++            (long)petmidi_ticks(), fd_in >= 0 ? "open" : "closed", fd_out >= 0 ? "open" : "closed");
++    return 0;
++}
++
++/* ------------------------------------------------------------------------- */
++
++static io_source_t petmidi_device = {
++    "PETMIDI",              /* name of the device */
++    IO_DETACH_RESOURCE,     /* use resource to detach the device when involved in a read-collision */
++    "PetMIDI",              /* resource to set to '0' */
++    0x8e00, 0x8eff, 0x03,   /* range for the device (the slot is changed by the PetMIDIAddress resource), 4 registers, mirrored */
++    1,                      /* read is always valid */
++    petmidi_store,          /* store function */
++    NULL,                   /* NO poke function */
++    petmidi_read,           /* read function */
++    petmidi_peek,           /* peek function */
++    petmidi_dump,           /* device state information dump function */
++    IO_CART_ID_NONE,        /* not a cartridge */
++    IO_PRIO_NORMAL,         /* normal priority, device read needs to be checked for collisions */
++    0,                      /* insertion order, gets filled in by the registration function */
++    IO_MIRROR_NONE          /* NO mirroring */
++};
++
++static void petmidi_register(void)
++{
++    petmidi_device.start_address = (uint16_t)petmidi_address;
++    petmidi_device.end_address = (uint16_t)(petmidi_address + 0xff);
++    petmidi_list_item = io_source_register(&petmidi_device);
++}
++
++/* ------------------------------------------------------------------------- */
++
++static int set_petmidi_enabled(int value, void *param)
++{
++    int val = value ? 1 : 0;
++
++    if (val == petmidi_enabled) {
++        return 0;
++    }
++
++    if (val) {
++        petmidi_register();
++        petmidi_enabled = 1;
++        petmidi_hw_reset();
++        petmidi_activate();
++    } else {
++        petmidi_suspend();
++        io_source_unregister(petmidi_list_item);
++        petmidi_list_item = NULL;
++        petmidi_enabled = 0;
++    }
++    return 0;
++}
++
++static int set_petmidi_address(int val, void *param)
++{
++    if (val < 0x8800 || val > 0x8f00 || (val & 0xff) != 0) {
++        return -1;
++    }
++    if (val == petmidi_address) {
++        return 0;
++    }
++    if (petmidi_enabled) {
++        io_source_unregister(petmidi_list_item);
++        petmidi_address = val;
++        petmidi_register();
++    } else {
++        petmidi_address = val;
++    }
++    return 0;
++}
++
++static int set_petmidi_irq(int val, void *param)
++{
++    if (val != PETMIDI_IRQ_NMI && val != PETMIDI_IRQ_IRQ) {
++        return -1;
++    }
++    if (val != petmidi_irq_type) {
++        /* release the line that was in use */
++        irq_flag = 0;
++        petmidi_update_int();
++        petmidi_irq_type = val;
++    }
++    return 0;
++}
++
++static int set_petmidi_crystal(int val, void *param)
++{
++    if (val < 100000 || val > 40000000) {
++        return -1;
++    }
++    petmidi_crystal = val;
++    return 0;
++}
++
++static const resource_int_t petmidi_resources_int[] = {
++    { "PetMIDI", 0, RES_EVENT_SAME, NULL,
++      &petmidi_enabled, set_petmidi_enabled, NULL },
++    { "PetMIDIAddress", 0x8e00, RES_EVENT_SAME, NULL,
++      &petmidi_address, set_petmidi_address, NULL },
++    { "PetMIDIIrq", PETMIDI_IRQ_NMI, RES_EVENT_SAME, NULL,
++      &petmidi_irq_type, set_petmidi_irq, NULL },
++    { "PetMIDICrystal", 6000000, RES_EVENT_SAME, NULL,
++      &petmidi_crystal, set_petmidi_crystal, NULL },
++    RESOURCE_INT_LIST_END
++};
++
++int petmidi_resources_init(void)
++{
++    if (mididrv_resources_init() < 0) {
++        return -1;
++    }
++    return resources_register_int(petmidi_resources_int);
++}
++
++void petmidi_resources_shutdown(void)
++{
++    mididrv_resources_shutdown();
++}
++
++/* ------------------------------------------------------------------------- */
++
++static const cmdline_option_t petmidi_cmdline_options[] =
++{
++    { "-petmidi", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
++      NULL, NULL, "PetMIDI", (resource_value_t)1,
++      NULL, "Enable the PET MIDI interface (W65C51 ACIA)" },
++    { "+petmidi", SET_RESOURCE, CMDLINE_ATTRIB_NONE,
++      NULL, NULL, "PetMIDI", (resource_value_t)0,
++      NULL, "Disable the PET MIDI interface" },
++    { "-petmidiaddress", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
++      NULL, NULL, "PetMIDIAddress", NULL,
++      "<address>", "PET MIDI interface address (0x8800, 0x8900 ... 0x8F00)" },
++    { "-petmidiirq", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
++      NULL, NULL, "PetMIDIIrq", NULL,
++      "<type>", "PET MIDI interface interrupt line (0: NMI, 1: IRQ)" },
++    { "-petmidicrystal", SET_RESOURCE, CMDLINE_ATTRIB_NEED_ARGS,
++      NULL, NULL, "PetMIDICrystal", NULL,
++      "<hertz>", "PET MIDI interface ACIA crystal frequency (default 6000000)" },
++    CMDLINE_LIST_END
++};
++
++int petmidi_cmdline_options_init(void)
++{
++    if (mididrv_cmdline_options_init() < 0) {
++        return -1;
++    }
++    return cmdline_register_options(petmidi_cmdline_options);
++}
++
++/* ------------------------------------------------------------------------- */
++
++void petmidi_init(void)
++{
++    petmidi_int_num = interrupt_cpu_status_int_new(maincpu_int_status, "PETMIDI");
++    petmidi_alarm = alarm_new(maincpu_alarm_context, "PETMIDI", petmidi_alarm_handler, NULL);
++    if (petmidi_log == LOG_DEFAULT) {
++        petmidi_log = log_open("PETMIDI");
++    }
++    mididrv_init();
++    petmidi_inited = 1;
++    if (petmidi_enabled) {
++        petmidi_hw_reset();
++        petmidi_activate();
++    }
++}
++
++void petmidi_reset(void)
++{
++    if (!petmidi_inited) {
++        return;
++    }
++    petmidi_hw_reset();
++    if (petmidi_enabled) {
++        /* re-open the host devices, so changed MIDI device settings take effect */
++        petmidi_suspend();
++        petmidi_activate();
++    }
++}
++
++void petmidi_shutdown(void)
++{
++    petmidi_suspend();
++}
+diff --git a/vice/src/pet/petmidi.h b/vice/src/pet/petmidi.h
+new file mode 100644
+index 0000000..69adbc5
+--- /dev/null
++++ b/vice/src/pet/petmidi.h
+@@ -0,0 +1,38 @@
++/*
++ * petmidi.h - MIDI interface for the Commodore PET (W65C51 ACIA based, as on
++ *             the Chiron-Studios "PET MIDI" expansion card).
++ *
++ * This file is part of VICE, the Versatile Commodore Emulator.
++ * See README for copyright notice.
++ *
++ *  This program is free software; you can redistribute it and/or modify
++ *  it under the terms of the GNU General Public License as published by
++ *  the Free Software Foundation; either version 2 of the License, or
++ *  (at your option) any later version.
++ *
++ *  This program is distributed in the hope that it will be useful,
++ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
++ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ *  GNU General Public License for more details.
++ *
++ *  You should have received a copy of the GNU General Public License
++ *  along with this program; if not, write to the Free Software
++ *  Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA
++ *  02111-1307  USA.
++ *
++ */
++
++#ifndef VICE_PETMIDI_H
++#define VICE_PETMIDI_H
++
++#include "types.h"
++
++int  petmidi_resources_init(void);
++void petmidi_resources_shutdown(void);
++int  petmidi_cmdline_options_init(void);
++
++void petmidi_init(void);
++void petmidi_reset(void);
++void petmidi_shutdown(void);
++
++#endif
