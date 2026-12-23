@@ -61,6 +61,33 @@ Built by Chiron Bramberger (Chiron-Studios) together with Claude (Anthropic). Cl
 
 VICE itself is by the [VICE Team](https://vice-emu.sourceforge.io/) and is released under the GNU General Public License. This repository only holds the patches and the build recipe.
 
+## Machine Tools Disclosure
+
+<table>
+<tr>
+<td width="240" valign="top"><a href="https://github.com/chironb/Machine-Generated-Disclosure-Logos"><img src="https://raw.githubusercontent.com/chironb/Machine-Generated-Disclosure-Logos/main/Machine_Logos_Level5_Machine_Generated_150DPI.png" width="220" alt="HUMAN CRAFTED logo"></a></td>
+<td valign="top">
+
+**MACHINE GENERATED**
+
+Where directly experienced content is machine-generated with minimal creative human intentionality and awareness.
+
+This work is based primarily on [PetSynth II](https://www.chiron-studios.com/products/petsynth-ii-midi) and it's associated PET Expansion System and PET MIDI Adapter. 
+
+This disclosure covers the process of having AI do the heavy lifting as I have zero experience with the VICE code-base or with emulation development in general. It is not intended to be a new branch of VICE or something that I would expect the VICE developers to integrate into their code-base. It would be wonderful if this AI coded work could provide them with a reference for supporting my hardware within their own development process. 
+
+In-short: This is a vibe-coded update I needed personally to solve a specific problem which I'm sharing so others can use it if desired. This can serve as a proof-of-concept / prototype / reference-design for the VICE team if they would like to support my hardware in the future. 
+
+This is a tool that I needed to accelerate my PetSynth II development. I basically wanted to be able to plug a MIDI keyboard into my desktop machine and test incremental changes to PetSynth II. 
+
+So yeah bro this is fully vibe-coded. It's a short-term stop-gap kludge so I don't have to grab my PET out every time I need to test small changes to PetSynth II. 
+
+*[What does this logo mean?](https://github.com/chironb/Machine-Generated-Disclosure-Logos)*
+
+</td>
+</tr>
+</table>
+
 ## License
 
 This project follows VICE's license: the GNU General Public License, version 2 or (at your option) any later version. See the [LICENSE](LICENSE) file. The new source files carry the same notice as VICE's own files.
