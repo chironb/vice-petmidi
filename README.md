@@ -82,6 +82,8 @@ This is a tool that I needed to accelerate my PetSynth II development. I basical
 
 So yeah bro this is fully vibe-coded. It's a short-term stop-gap kludge so I don't have to drag my big-ass PET out every time I need to test small changes to PetSynth II. 
 
+Also if someone on the VICE team wants to support this please reach to me and I'll supply my PetSynth II software and the PET MIDI Monitor software for testing.
+
 *[What does this logo mean?](https://github.com/chironb/Machine-Generated-Disclosure-Logos)*
 
 </td>
